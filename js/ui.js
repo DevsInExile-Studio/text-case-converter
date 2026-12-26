@@ -841,13 +841,7 @@ function bindEvents() {
   els.downloadBtn.addEventListener('click', downloadOutput);
   els.uploadBtn.addEventListener('click', () => els.fileInput.click());
   els.swapBtn.addEventListener('click', swapResult);
-  els.copyResultBtn.addEventListener('click', () => {
-    const value = els.result.value;
-    navigator.clipboard.writeText(value).then(
-      () => showToast(t('msg.copied')),
-      () => showToast(t('msg.copiedFail')),
-    );
-  });
+  els.copyResultBtn.addEventListener('click', copyOutput);
 
   els.fileInput.addEventListener('change', () => {
     loadFile(els.fileInput.files[0]);

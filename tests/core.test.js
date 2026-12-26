@@ -50,6 +50,7 @@ import {
   base64Decode,
   switchLayout,
   computeStats,
+  diffText,
 } from '../js/core.js';
 
 test('case: upper/lower handle Cyrillic and Latin', () => {
@@ -181,6 +182,28 @@ test('keyboard layout switch preserves case', () => {
   assert.equal(switchLayout('привіт', { from: 'ua', to: 'en' }), 'ghbdsn');
   assert.equal(switchLayout('ghbdsn', { from: 'en', to: 'ua' }), 'привіт');
   assert.equal(switchLayout('也就是说', { from: 'en', to: 'ru' }), '也就是说');
+});
+
+test('diff: case changes, replacements, deletions, large input', () => {
+  const upper = diffText('hello', 'HELLO');
+  assert.equal(upper.added, 5);
+  assert.equal(upper.removed, 5);
+  assert.equal(upper.segments.filter((s) => s.type === 'add').map((s) => s.text).join(''), 'HELLO');
+
+  const quotes = diffText('"a"', '«a»');
+  assert.ok(quotes.added > 0 && quotes.removed > 0);
+
+  const same = diffText('abc', 'abc');
+  assert.deepEqual(same.segments, [{ type: 'same', text: 'abc' }]);
+
+  const deletion = diffText('a\n\nb', 'a\nb');
+  assert.equal(deletion.removed, 1);
+
+  const cyrillic = diffText('Привет', 'ПРИВЕТ');
+  assert.equal(cyrillic.added, 5);
+
+  const big = diffText('x'.repeat(5000), 'y'.repeat(5000));
+  assert.ok(big.added >= 5000);
 });
 
 test('stats: chars, words, lines, bytes, selection', () => {

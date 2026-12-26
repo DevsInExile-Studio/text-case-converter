@@ -826,3 +826,119 @@ export function computeStats(text, selection = null) {
   }
   return stats;
 }
+
+/* ------------------------------------------------------------------ diff */
+
+const DIFF_MAX_CELLS = 4000000;
+
+function pushSegment(segments, type, text) {
+  if (!text) return;
+  const last = segments[segments.length - 1];
+  if (last && last.type === type) last.text += text;
+  else segments.push({ type, text });
+}
+
+function lcsSegments(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const width = m + 1;
+  const dp = new Int32Array((n + 1) * width);
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i * width + j] = a[i] === b[j]
+        ? dp[(i + 1) * width + j + 1] + 1
+        : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
+    }
+  }
+  const segments = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      pushSegment(segments, 'same', a[i]);
+      i += 1;
+      j += 1;
+    } else if (dp[(i + 1) * width + j] >= dp[i * width + j + 1]) {
+      pushSegment(segments, 'del', a[i]);
+      i += 1;
+    } else {
+      pushSegment(segments, 'add', b[j]);
+      j += 1;
+    }
+  }
+  while (i < n) {
+    pushSegment(segments, 'del', a[i]);
+    i += 1;
+  }
+  while (j < m) {
+    pushSegment(segments, 'add', b[j]);
+    j += 1;
+  }
+  return segments;
+}
+
+// Character-level diff used to highlight what an operation changes.
+export function diffText(a, b, options = {}) {
+  const maxCells = options.maxCells ?? DIFF_MAX_CELLS;
+  if (a === b) {
+    return { segments: a ? [{ type: 'same', text: a }] : [], added: 0, removed: 0 };
+  }
+
+  const source = [...a];
+  const target = [...b];
+
+  // Fast path for pure case changes on equal-length text.
+  if (source.length === target.length && a.toLowerCase() === b.toLowerCase()) {
+    const segments = [];
+    for (let i = 0; i < source.length; i += 1) {
+      if (source[i] === target[i]) pushSegment(segments, 'same', target[i]);
+      else {
+        pushSegment(segments, 'del', source[i]);
+        pushSegment(segments, 'add', target[i]);
+      }
+    }
+    let added = 0;
+    let removed = 0;
+    for (const segment of segments) {
+      if (segment.type === 'add') added += [...segment.text].length;
+      else if (segment.type === 'del') removed += [...segment.text].length;
+    }
+    return { segments, added, removed };
+  }
+
+  let start = 0;
+  const maxPrefix = Math.min(source.length, target.length);
+  while (start < maxPrefix && source[start] === target[start]) start += 1;
+  let endA = source.length;
+  let endB = target.length;
+  while (endA > start && endB > start && source[endA - 1] === target[endB - 1]) {
+    endA -= 1;
+    endB -= 1;
+  }
+
+  const segments = [];
+  pushSegment(segments, 'same', source.slice(0, start).join(''));
+  const midA = source.slice(start, endA);
+  const midB = target.slice(start, endB);
+  let added = 0;
+  let removed = 0;
+
+  if (midA.length && midB.length && midA.length * midB.length <= maxCells) {
+    for (const segment of lcsSegments(midA, midB)) {
+      pushSegment(segments, segment.type, segment.text);
+      if (segment.type === 'add') added += [...segment.text].length;
+      else if (segment.type === 'del') removed += [...segment.text].length;
+    }
+  } else {
+    if (midA.length) {
+      pushSegment(segments, 'del', midA.join(''));
+      removed += midA.length;
+    }
+    if (midB.length) {
+      pushSegment(segments, 'add', midB.join(''));
+      added += midB.length;
+    }
+  }
+  pushSegment(segments, 'same', source.slice(endA).join(''));
+  return { segments, added, removed };
+}

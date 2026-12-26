@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="./styles/main.css">
 </head>
 <body>
-  <a class="skip-link" href="#editor" data-i18n="nav.skip">Skip to editor</a>
+  <a class="skip-link" href="#source" data-i18n="nav.skip">Skip to editor</a>
 
   <header class="app-header">
     <div class="brand">
@@ -26,8 +26,8 @@
         <span class="ctl-label" data-i18n="ctl.theme">Theme</span>
         <select id="themeSelect" data-i18n-aria="ctl.theme"></select>
       </label>
-      <label class="ctl checkbox">
-        <input type="checkbox" id="privacyToggle" checked>
+      <label class="ctl checkbox" data-i18n-title="ctl.privacyTitle">
+        <input type="checkbox" id="privacyToggle">
         <span data-i18n="ctl.privacy">Privacy mode</span>
       </label>
       <details class="settings" id="settings">
@@ -43,73 +43,82 @@
             <input type="range" id="lineHeight" min="1.2" max="2.2" step="0.05" value="1.55" data-i18n-aria="set.lineHeight">
             <output id="lineHeightOut" for="lineHeight">1.55</output>
           </label>
+          <label class="ctl checkbox">
+            <input type="checkbox" id="highlightDiff" checked data-i18n-aria="set.highlightDiff">
+            <span data-i18n="set.highlightDiff">Highlight changes</span>
+          </label>
         </div>
       </details>
     </div>
   </header>
 
-  <div class="toolbar" id="toolbar" role="toolbar" data-i18n-aria="aria.toolbar" tabindex="-1"></div>
-
-  <div class="actionbar">
-    <div class="segmented" role="group" aria-label="Workspace mode">
-      <button type="button" id="modeEdit" class="seg is-active" data-i18n="mode.edit" data-i18n-title="mode.editTitle">Edit</button>
-      <button type="button" id="modeSplit" class="seg" data-i18n="mode.split" data-i18n-title="mode.splitTitle">Split</button>
-    </div>
-    <div class="action-buttons">
-      <button type="button" id="undoBtn"><span data-i18n="action.undo">Undo</span><kbd>Ctrl+Z</kbd></button>
-      <button type="button" id="redoBtn"><span data-i18n="action.redo">Redo</span><kbd>Ctrl+Shift+Z</kbd></button>
-      <span class="divider" aria-hidden="true"></span>
-      <button type="button" id="copyBtn" data-i18n="action.copy"></button>
-      <button type="button" id="pasteBtn" data-i18n="action.paste"></button>
-      <button type="button" id="clearBtn" data-i18n="action.clear"></button>
-      <span class="divider" aria-hidden="true"></span>
-      <button type="button" id="downloadBtn" data-i18n="action.download"></button>
-      <button type="button" id="uploadBtn" data-i18n="action.upload"></button>
-      <span class="divider" aria-hidden="true"></span>
-      <button type="button" id="swapBtn" data-i18n="action.swap" hidden></button>
-      <button type="button" id="copyResultBtn" data-i18n="action.copyResult" hidden></button>
-    </div>
-    <details class="history" id="historyPanel">
-      <summary>
-        <span data-i18n="history.title">History</span>
-        <span class="history-count" id="historyCount">(0)</span>
-      </summary>
-      <div class="history-panel">
-        <div class="history-head">
-          <span class="history-note" id="historyPrivacyNote" data-i18n="history.privacy" hidden></span>
-          <button type="button" id="historyClear" data-i18n="history.clear">Clear history</button>
-        </div>
-        <ul id="historyList"></ul>
-        <p id="historyEmpty" data-i18n="history.empty">No transformations yet</p>
+  <main class="app-main">
+    <aside class="ops" id="opsPanel" data-i18n-aria="aria.ops">
+      <div class="ops-search">
+        <input type="search" id="opsSearch" data-i18n-placeholder="ops.search" autocomplete="off" spellcheck="false">
       </div>
-    </details>
-  </div>
+      <div class="ops-groups" id="opsGroups"></div>
+      <p class="ops-empty" id="opsEmpty" data-i18n="ops.empty" hidden></p>
+    </aside>
 
-  <main class="workspace">
-    <section class="pane" id="editPane">
-      <textarea id="editor" data-i18n-aria="aria.editor" data-i18n-placeholder="editor.placeholder" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
-    </section>
-    <section class="pane split" id="splitPane" hidden>
-      <textarea id="source" data-i18n-aria="aria.source" data-i18n-placeholder="source.placeholder" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
-      <textarea id="result" data-i18n-aria="aria.result" data-i18n-placeholder="result.placeholder" readonly spellcheck="false" wrap="off"></textarea>
+    <section class="workspace">
+      <div class="transform-bar">
+        <div class="transform-flow">
+          <span class="pane-label" data-i18n="source.label">Source</span>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <span class="active-op" id="activeOpLabel" data-i18n="transform.noOp">Pick an operation</span>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <span class="pane-label" data-i18n="result.label">Result</span>
+        </div>
+        <div class="transform-actions">
+          <button type="button" id="applyBtn" class="primary" data-i18n="transform.apply" disabled></button>
+          <button type="button" id="copyResultBtn" data-i18n="transform.copy" disabled></button>
+          <button type="button" id="clearBtn" data-i18n="transform.clear"></button>
+          <span class="divider" aria-hidden="true"></span>
+          <button type="button" id="undoBtn"><span data-i18n="action.undo">Undo</span><kbd>Ctrl+Z</kbd></button>
+          <button type="button" id="redoBtn"><span data-i18n="action.redo">Redo</span><kbd>Ctrl+Shift+Z</kbd></button>
+          <button type="button" id="downloadBtn" data-i18n="action.download"></button>
+          <button type="button" id="uploadBtn" data-i18n="action.upload"></button>
+        </div>
+      </div>
+
+      <div class="panes">
+        <section class="pane pane-source">
+          <label class="pane-tag" for="source" data-i18n="source.label">Source</label>
+          <textarea id="source" data-i18n-aria="aria.source" data-i18n-placeholder="source.placeholder" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+        </section>
+        <section class="pane pane-result">
+          <span class="pane-tag" data-i18n="result.label">Result</span>
+          <div id="resultView" class="result-view" data-i18n-aria="aria.resultView" tabindex="0"></div>
+        </section>
+      </div>
+
+      <footer class="statusbar">
+        <span class="stat-group" id="sourceStats"></span>
+        <span class="stat-divider" aria-hidden="true"></span>
+        <span class="stat-group" id="resultStats"></span>
+        <span class="stat-group" id="diffStats" hidden></span>
+        <span class="spacer"></span>
+        <span class="stat selection" id="selectionStat" hidden>
+          <span class="stat-label" data-i18n="status.selection">Selection</span>
+          <b id="statSelChars">0</b> <span data-i18n="status.selectionChars">chars</span>
+          <b id="statSelWords">0</b> <span data-i18n="status.selectionWords">words</span>
+        </span>
+        <span class="stat hint" data-i18n="drop.hint">Drop a text file to load it</span>
+      </footer>
     </section>
   </main>
 
-  <footer class="statusbar">
-    <span class="stat"><span class="stat-label" data-i18n="status.chars">Characters</span> <b id="statChars">0</b></span>
-    <span class="stat"><span class="stat-label" data-i18n="status.charsNoSpaces">No spaces</span> <b id="statCharsNoSpaces">0</b></span>
-    <span class="stat"><span class="stat-label" data-i18n="status.words">Words</span> <b id="statWords">0</b></span>
-    <span class="stat"><span class="stat-label" data-i18n="status.lines">Lines</span> <b id="statLines">0</b></span>
-    <span class="stat"><span class="stat-label" data-i18n="status.bytes">Bytes</span> <b id="statBytes">0</b></span>
-    <span class="stat"><span class="stat-label" data-i18n="status.reading">Read</span> <b id="statReading">0 s</b></span>
-    <span class="stat selection" id="selectionStat" hidden>
-      <span class="stat-label" data-i18n="status.selection">Selection</span>
-      <b id="statSelChars">0</b> <span data-i18n="status.selectionChars">chars</span>
-      <b id="statSelWords">0</b> <span data-i18n="status.selectionWords">words</span>
-    </span>
-    <span class="spacer"></span>
-    <span class="stat hint" data-i18n="drop.hint">Drop a text file to load it</span>
-  </footer>
+  <section class="history" id="historySection" data-i18n-aria="aria.history">
+    <div class="history-head">
+      <span class="history-title" data-i18n="history.title">History</span>
+      <span class="history-count" id="historyCount">(0)</span>
+      <span class="history-note" id="historyPrivacyNote" data-i18n="history.privacy" hidden></span>
+      <button type="button" id="historyClear" data-i18n="history.clear">Clear history</button>
+    </div>
+    <div class="history-list" id="historyList"></div>
+    <p class="history-empty" id="historyEmpty" data-i18n="history.empty">No entries yet</p>
+  </section>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <input type="file" id="fileInput" accept=".txt,.md,.csv,.json,.log,text/plain" hidden>

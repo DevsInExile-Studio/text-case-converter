@@ -1,0 +1,24 @@
+name: Fallback deploy to gh-pages branch
+
+# Secondary deployment path. Enable it if the repository uses the classic
+# "Deploy from a branch" Pages source instead of GitHub Actions:
+#   Settings -> Pages -> Source: Deploy from a branch -> Branch: gh-pages / (root).
+# This workflow mirrors the static site from main into the gh-pages branch.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Mirror main into gh-pages
+        run: git push origin HEAD:refs/heads/gh-pages --force

@@ -1,0 +1,18 @@
+{
+  "name": "text-case-tools",
+  "version": "1.0.0",
+  "description": "Local, dependency-free text case and typography toolkit that runs in the browser and on GitHub Pages.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test",
+    "serve": "python3 -m http.server 8080"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.15"
+  }
+}

@@ -1,4 +1,4 @@
-// DOM layer: toolbar, workspace modes, history, persistence. All transforms come from core.js.
+// DOM layer: operations sidebar, live before/after preview, history, persistence.
 
 import * as core from './core.js';
 import { DICTS, DEFAULT_LANG, LANGS } from './i18n.js';
@@ -7,7 +7,8 @@ const SETTINGS_KEY = 'text-case-tools:settings:v1';
 const HISTORY_KEY = 'text-case-tools:history:v1';
 const HISTORY_LIMIT = 30;
 const UNDO_LIMIT = 200;
-const TYPING_DEBOUNCE = 800;
+const PREVIEW_DEBOUNCE = 120;
+const TYPING_HISTORY_DEBOUNCE = 2000;
 
 const DEFAULT_PARAMS = {
   wrapWidth: 80,
@@ -26,17 +27,23 @@ const DEFAULT_PARAMS = {
 const state = {
   lang: DEFAULT_LANG,
   theme: 'auto',
-  privacy: true,
-  mode: 'edit',
+  privacy: false,
   fontSize: 14,
   lineHeight: 1.55,
+  highlightDiff: true,
+  activeOpId: null,
   params: { ...DEFAULT_PARAMS },
+  resultText: '',
+  lastDiff: null,
   history: [],
-  undo: { edit: [], split: [] },
-  redo: { edit: [], split: [] },
+  undoStack: [],
+  redoStack: [],
   previousValue: '',
   pendingSnapshot: null,
   typingTimer: null,
+  previewTimer: null,
+  historyTimer: null,
+  search: '',
 };
 
 const OPS = [
@@ -205,7 +212,7 @@ const OPS = [
 const HOTKEYS = new Map();
 for (const group of OPS) {
   for (const op of group.items) {
-    if (op.hotkey) HOTKEYS.set(op.hotkey, op);
+    if (op.hotkey) HOTKEYS.set(op.hotkey, op.id);
   }
 }
 
@@ -213,14 +220,13 @@ const els = {};
 
 function cacheEls() {
   [
-    'editor', 'source', 'result', 'toolbar', 'editPane', 'splitPane',
-    'modeEdit', 'modeSplit', 'undoBtn', 'redoBtn', 'copyBtn', 'pasteBtn', 'clearBtn',
-    'downloadBtn', 'uploadBtn', 'swapBtn', 'copyResultBtn', 'fileInput',
+    'source', 'resultView', 'opsGroups', 'opsSearch', 'opsEmpty', 'activeOpLabel',
+    'applyBtn', 'copyResultBtn', 'clearBtn', 'undoBtn', 'redoBtn', 'downloadBtn', 'uploadBtn', 'fileInput',
     'langSelect', 'themeSelect', 'privacyToggle', 'settings',
-    'fontSize', 'fontSizeOut', 'lineHeight', 'lineHeightOut',
-    'historyPanel', 'historyList', 'historyEmpty', 'historyCount', 'historyClear', 'historyPrivacyNote',
-    'statChars', 'statCharsNoSpaces', 'statWords', 'statLines', 'statBytes', 'statReading',
-    'selectionStat', 'statSelChars', 'statSelWords', 'toast',
+    'fontSize', 'fontSizeOut', 'lineHeight', 'lineHeightOut', 'highlightDiff',
+    'sourceStats', 'resultStats', 'diffStats', 'selectionStat', 'statSelChars', 'statSelWords',
+    'historySection', 'historyList', 'historyEmpty', 'historyCount', 'historyClear', 'historyPrivacyNote',
+    'toast',
   ].forEach((id) => {
     els[id] = document.getElementById(id);
   });
@@ -244,6 +250,15 @@ function debounce(fn, delay) {
   };
 }
 
+function getOp(id) {
+  if (!id) return null;
+  for (const group of OPS) {
+    const found = group.items.find((op) => op.id === id);
+    if (found) return found;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------ settings */
 
 function loadSettings() {
@@ -257,9 +272,10 @@ function loadSettings() {
   state.params = { ...DEFAULT_PARAMS, ...state.params };
   state.fontSize = clamp(Number(state.fontSize) || 14, 11, 22);
   state.lineHeight = clamp(Number(state.lineHeight) || 1.55, 1.2, 2.2);
-  if (!['edit', 'split'].includes(state.mode)) state.mode = 'edit';
   if (!['auto', 'light', 'dark'].includes(state.theme)) state.theme = 'auto';
+  if (typeof state.highlightDiff !== 'boolean') state.highlightDiff = true;
   if (!DICTS[state.lang]) state.lang = DEFAULT_LANG;
+  if (!getOp(state.activeOpId)) state.activeOpId = null;
 }
 
 function applyConfig(config) {
@@ -267,9 +283,10 @@ function applyConfig(config) {
   if (config.lang && DICTS[config.lang]) state.lang = config.lang;
   if (config.theme && ['auto', 'light', 'dark'].includes(config.theme)) state.theme = config.theme;
   if (typeof config.privacy === 'boolean') state.privacy = config.privacy;
-  if (config.mode && ['edit', 'split'].includes(config.mode)) state.mode = config.mode;
+  if (typeof config.highlightDiff === 'boolean') state.highlightDiff = config.highlightDiff;
   if (Number.isFinite(config.fontSize)) state.fontSize = config.fontSize;
   if (Number.isFinite(config.lineHeight)) state.lineHeight = config.lineHeight;
+  if (config.activeOpId && getOp(config.activeOpId)) state.activeOpId = config.activeOpId;
   if (config.params && typeof config.params === 'object') {
     state.params = { ...state.params, ...config.params };
   }
@@ -281,9 +298,10 @@ function saveSettings() {
       lang: state.lang,
       theme: state.theme,
       privacy: state.privacy,
-      mode: state.mode,
+      highlightDiff: state.highlightDiff,
       fontSize: state.fontSize,
       lineHeight: state.lineHeight,
+      activeOpId: state.activeOpId,
       params: state.params,
     }));
   } catch {
@@ -304,7 +322,7 @@ function loadHistory() {
     const raw = localStorage.getItem(HISTORY_KEY);
     if (!raw) return [];
     const data = JSON.parse(raw);
-    return Array.isArray(data) ? data.filter((entry) => entry && typeof entry.op === 'string') : [];
+    return Array.isArray(data) ? data.filter((entry) => entry && typeof entry === 'object') : [];
   } catch {
     return [];
   }
@@ -336,17 +354,18 @@ function applyI18n() {
     el.placeholder = t(el.dataset.i18nPlaceholder);
   });
   buildThemeSelect();
-  renderToolbar();
+  renderOps();
   renderHistory();
   updateStats();
+  updateActiveOpUI();
 }
 
-/* ------------------------------------------------------------- toolbar */
+/* ----------------------------------------------------------------- ops */
 
 function makeSelect(key, options) {
   const select = document.createElement('select');
   select.dataset.param = key;
-  select.setAttribute('aria-label', t(options[0].labelKey));
+  select.setAttribute('aria-label', t(options[0].labelKey ?? key));
   select.innerHTML = options
     .map((option) => `<option value="${option.value}">${option.label ?? t(option.labelKey)}</option>`)
     .join('');
@@ -355,10 +374,27 @@ function makeSelect(key, options) {
 }
 
 function buildOpControl(op) {
+  const item = document.createElement('div');
+  item.className = 'op-item';
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'op-btn';
+  button.dataset.op = op.id;
+  button.setAttribute('aria-pressed', String(state.activeOpId === op.id));
+  button.setAttribute('aria-label', t(`op.${op.id}`));
+  button.textContent = t(`op.${op.id}`);
+  if (op.hotkey) {
+    const kbd = document.createElement('kbd');
+    kbd.textContent = op.hotkey.replace('Ctrl+Shift+', 'Ctrl+⇧');
+    button.appendChild(kbd);
+  }
+  item.appendChild(button);
+
   if (op.param) {
-    const wrap = document.createElement('div');
-    wrap.className = 'tool-param';
     const paramDefs = Array.isArray(op.param) ? op.param : [op.param];
+    const wrap = document.createElement('div');
+    wrap.className = 'op-params';
     for (const param of paramDefs) {
       if (param.type === 'layout') {
         wrap.appendChild(makeSelect('layoutFrom', param.options));
@@ -378,46 +414,55 @@ function buildOpControl(op) {
         wrap.appendChild(input);
       }
     }
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'tool-btn';
-    button.textContent = t(`op.${op.id}`);
-    button.setAttribute('aria-label', t(`op.${op.id}`));
-    button.addEventListener('click', () => {
-      syncParamsFromDom();
-      applyOp(op);
-    });
-    wrap.appendChild(button);
-    return wrap;
+    item.appendChild(wrap);
   }
 
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'tool-btn';
-  button.dataset.op = op.id;
-  button.setAttribute('aria-label', t(`op.${op.id}`));
-  button.textContent = t(`op.${op.id}`);
-  if (op.hotkey) {
-    const kbd = document.createElement('kbd');
-    kbd.textContent = op.hotkey.replace('Ctrl+Shift+', 'Ctrl+⇧');
-    button.appendChild(kbd);
-  }
-  button.addEventListener('click', () => applyOp(op));
-  return button;
+  button.addEventListener('click', () => {
+    syncParamsFromDom();
+    toggleActiveOp(op.id);
+  });
+  return item;
 }
 
-function renderToolbar() {
-  els.toolbar.innerHTML = '';
+function renderOps() {
+  els.opsGroups.innerHTML = '';
   for (const group of OPS) {
-    const section = document.createElement('div');
-    section.className = 'tool-group';
-    const label = document.createElement('span');
-    label.className = 'tool-group-label';
-    label.textContent = t(`group.${group.id}`);
-    section.appendChild(label);
-    for (const op of group.items) section.appendChild(buildOpControl(op));
-    els.toolbar.appendChild(section);
+    const section = document.createElement('section');
+    section.className = 'op-group';
+    section.dataset.group = group.id;
+    const heading = document.createElement('h2');
+    heading.className = 'op-group-title';
+    heading.textContent = t(`group.${group.id}`);
+    section.appendChild(heading);
+    const list = document.createElement('div');
+    list.className = 'op-group-list';
+    for (const op of group.items) {
+      const item = buildOpControl(op);
+      item.dataset.label = t(`op.${op.id}`).toLowerCase();
+      list.appendChild(item);
+    }
+    section.appendChild(list);
+    els.opsGroups.appendChild(section);
   }
+  filterOps();
+}
+
+function filterOps() {
+  const query = state.search.trim().toLowerCase();
+  let visible = 0;
+  document.querySelectorAll('#opsGroups .op-group').forEach((group) => {
+    let groupVisible = 0;
+    group.querySelectorAll('.op-item').forEach((item) => {
+      const match = !query
+        || (item.dataset.label ?? '').includes(query)
+        || (item.querySelector('.op-btn')?.dataset.op ?? '').includes(query);
+      item.hidden = !match;
+      if (match) groupVisible += 1;
+    });
+    group.hidden = groupVisible === 0;
+    visible += groupVisible;
+  });
+  els.opsEmpty.hidden = visible !== 0;
 }
 
 function syncParamsFromDom() {
@@ -434,152 +479,77 @@ function syncParamsFromDom() {
   });
 }
 
-/* ----------------------------------------------------------- workspace */
-
-function activeTextarea() {
-  return state.mode === 'split' ? els.source : els.editor;
+function toggleActiveOp(id) {
+  state.activeOpId = state.activeOpId === id ? null : id;
+  updateActiveOpUI();
+  updatePreview();
+  saveSettingsSoon();
+  updateHashSoon();
 }
 
-function outputTextarea() {
-  return state.mode === 'split' ? els.result : els.editor;
-}
-
-function setMode(mode) {
-  if (state.mode === mode) return;
-  flushTyping();
-  state.mode = mode;
-  state.undo = { edit: [], split: [] };
-  state.redo = { edit: [], split: [] };
-  els.editPane.hidden = mode !== 'edit';
-  els.splitPane.hidden = mode !== 'split';
-  els.swapBtn.hidden = mode !== 'split';
-  els.copyResultBtn.hidden = mode !== 'split';
-  els.modeEdit.classList.toggle('is-active', mode === 'edit');
-  els.modeSplit.classList.toggle('is-active', mode === 'split');
-  state.previousValue = activeTextarea().value;
-  updateStats();
-  updateHash();
-  activeTextarea().focus();
-}
-
-/* -------------------------------------------------------------- history */
-
-function pushHistory(value) {
-  const stack = state.undo[state.mode];
-  stack.push(value);
-  if (stack.length > UNDO_LIMIT) stack.shift();
-  state.redo[state.mode] = [];
-}
-
-function commitTyping() {
-  if (state.typingTimer) {
-    clearTimeout(state.typingTimer);
-    state.typingTimer = null;
-  }
-  if (state.pendingSnapshot !== null) {
-    pushHistory(state.pendingSnapshot);
-    state.pendingSnapshot = null;
-  }
-}
-
-function flushTyping() {
-  if (state.typingTimer) {
-    clearTimeout(state.typingTimer);
-    state.typingTimer = null;
-  }
-  if (state.pendingSnapshot !== null) {
-    pushHistory(state.pendingSnapshot);
-    state.pendingSnapshot = null;
-  }
-}
-
-function undo() {
-  const stack = state.undo[state.mode];
-  if (!stack.length) return;
-  flushTyping();
-  const el = activeTextarea();
-  state.redo[state.mode].push(el.value);
-  const value = stack.pop();
-  state.previousValue = value;
-  el.value = value;
-  if (state.mode === 'split') els.result.value = '';
-  updateStats();
-}
-
-function redo() {
-  const stack = state.redo[state.mode];
-  if (!stack.length) return;
-  flushTyping();
-  const el = activeTextarea();
-  state.undo[state.mode].push(el.value);
-  const value = stack.pop();
-  state.previousValue = value;
-  el.value = value;
-  if (state.mode === 'split') els.result.value = '';
-  updateStats();
-}
-
-/* --------------------------------------------------------------- ops */
-
-function applyOp(op) {
-  const el = activeTextarea();
-  flushTyping();
-  const input = el.value;
-  let output;
-  try {
-    output = op.run(input, state.params);
-  } catch (error) {
-    console.error(error);
-    showToast(t('msg.error'));
-    return;
-  }
-  if (output === input) {
-    if (state.mode === 'split') els.result.value = output;
-    showToast(t('msg.noop'));
-    return;
-  }
-  pushHistory(input);
-  state.previousValue = output;
-  el.value = output;
-  if (state.mode === 'split') els.result.value = output;
-  recordHistory(op.id, output);
-  updateStats();
-  showToast(`${t('live.applied')}: ${t(`op.${op.id}`)}`);
-}
-
-function recordHistory(opId, output) {
-  state.history.unshift({
-    op: opId,
-    ts: Date.now(),
-    preview: state.privacy ? '' : output.slice(0, 140),
+function updateActiveOpUI() {
+  document.querySelectorAll('#opsGroups .op-btn').forEach((button) => {
+    const active = button.dataset.op === state.activeOpId;
+    button.setAttribute('aria-pressed', String(active));
+    button.classList.toggle('is-active', active);
   });
-  if (state.history.length > HISTORY_LIMIT) state.history.length = HISTORY_LIMIT;
-  saveHistory();
-  renderHistory();
+  const op = getOp(state.activeOpId);
+  els.activeOpLabel.textContent = op ? t(`op.${op.id}`) : t('transform.noOp');
+  els.activeOpLabel.classList.toggle('is-empty', !op);
 }
 
-function renderHistory() {
-  els.historyCount.textContent = `(${state.history.length})`;
-  els.historyList.innerHTML = '';
-  els.historyEmpty.hidden = state.history.length > 0;
-  els.historyPrivacyNote.hidden = !state.privacy;
-  for (const entry of state.history) {
-    const item = document.createElement('li');
-    const name = document.createElement('div');
-    name.className = 'history-op';
-    name.textContent = t(`op.${entry.op}`);
-    const time = document.createElement('span');
-    time.className = 'history-time';
-    time.textContent = new Date(entry.ts).toLocaleTimeString(state.lang);
-    item.append(name, time);
-    if (entry.preview) {
-      const preview = document.createElement('div');
-      preview.className = 'history-preview';
-      preview.textContent = entry.preview;
-      item.appendChild(preview);
+/* -------------------------------------------------------------- preview */
+
+function updatePreview() {
+  const source = els.source.value;
+  const op = getOp(state.activeOpId);
+  let result = source;
+  if (op) {
+    try {
+      result = op.run(source, state.params);
+    } catch (error) {
+      console.error(error);
+      result = source;
     }
-    els.historyList.appendChild(item);
   }
+  state.resultText = result;
+  state.lastDiff = op && state.highlightDiff ? core.diffText(source, result) : null;
+  renderResultView();
+  updateStats();
+  updateActionState();
+}
+
+function renderResultView() {
+  const op = getOp(state.activeOpId);
+  const result = state.resultText;
+  els.resultView.innerHTML = '';
+  if (!op) {
+    els.resultView.classList.add('is-empty');
+    els.resultView.textContent = t('result.placeholder');
+    return;
+  }
+  els.resultView.classList.remove('is-empty');
+  if (!state.highlightDiff) {
+    els.resultView.textContent = result;
+    return;
+  }
+  for (const segment of state.lastDiff ? state.lastDiff.segments : []) {
+    if (segment.type === 'add') {
+      const span = document.createElement('span');
+      span.className = 'diff-add';
+      span.textContent = segment.text;
+      els.resultView.appendChild(span);
+    } else if (segment.type === 'same') {
+      els.resultView.appendChild(document.createTextNode(segment.text));
+    }
+  }
+}
+
+function updateActionState() {
+  const op = getOp(state.activeOpId);
+  const hasChanges = Boolean(op) && state.resultText !== els.source.value;
+  els.applyBtn.disabled = !hasChanges;
+  els.copyResultBtn.disabled = !op;
 }
 
 /* --------------------------------------------------------------- stats */
@@ -595,88 +565,221 @@ function formatReading(seconds) {
   return `${minutes} ${t('word.minute')} ${rest} ${t('word.second')}`;
 }
 
+function statHtml(label, value) {
+  return `<span class="stat"><span class="stat-label">${label}</span> <b>${value}</b></span>`;
+}
+
 function updateStats() {
-  const el = activeTextarea();
-  const value = el.value;
-  const stats = core.computeStats(value, { start: el.selectionStart, end: el.selectionEnd });
-  els.statChars.textContent = formatNumber(stats.chars);
-  els.statCharsNoSpaces.textContent = formatNumber(stats.charsNoSpaces);
-  els.statWords.textContent = formatNumber(stats.words);
-  els.statLines.textContent = formatNumber(stats.lines);
-  els.statBytes.textContent = formatNumber(stats.bytes);
-  els.statReading.textContent = formatReading(stats.readingSeconds);
-  const hasSelection = stats.selection !== null;
+  const source = els.source.value;
+  const sourceStats = core.computeStats(source, { start: els.source.selectionStart, end: els.source.selectionEnd });
+  const resultStats = core.computeStats(state.resultText);
+
+  els.sourceStats.innerHTML =
+    statHtml(t('status.chars'), formatNumber(sourceStats.chars)) +
+    statHtml(t('status.charsNoSpaces'), formatNumber(sourceStats.charsNoSpaces)) +
+    statHtml(t('status.words'), formatNumber(sourceStats.words)) +
+    statHtml(t('status.lines'), formatNumber(sourceStats.lines)) +
+    statHtml(t('status.bytes'), formatNumber(sourceStats.bytes)) +
+    statHtml(t('status.reading'), formatReading(sourceStats.readingSeconds));
+
+  els.resultStats.innerHTML =
+    statHtml(t('status.chars'), formatNumber(resultStats.chars)) +
+    statHtml(t('status.words'), formatNumber(resultStats.words)) +
+    statHtml(t('status.lines'), formatNumber(resultStats.lines));
+
+  const diff = state.lastDiff;
+  const showDiff = Boolean(diff) && (diff.added > 0 || diff.removed > 0);
+  els.diffStats.hidden = !showDiff;
+  if (showDiff) {
+    els.diffStats.innerHTML =
+      `<span class="stat-label">${t('status.diff')}</span> ` +
+      `<b class="diff-add-text">+${formatNumber(diff.added)} ${t('transform.diff.added')}</b> ` +
+      `<b class="diff-del-text">−${formatNumber(diff.removed)} ${t('transform.diff.removed')}</b>`;
+  }
+
+  const hasSelection = sourceStats.selection !== null;
   els.selectionStat.hidden = !hasSelection;
   if (hasSelection) {
-    els.statSelChars.textContent = formatNumber(stats.selection.chars);
-    els.statSelWords.textContent = formatNumber(stats.selection.words);
+    els.statSelChars.textContent = formatNumber(sourceStats.selection.chars);
+    els.statSelWords.textContent = formatNumber(sourceStats.selection.words);
   }
+}
+
+/* ------------------------------------------------------------- history */
+
+function recordHistory(source, result, opId) {
+  const ts = Date.now();
+  if (state.privacy) {
+    const last = state.history[0];
+    if (last && last.op === opId && !last.source && ts - last.ts < 5000) return;
+    state.history.unshift({ source: '', result: '', op: opId, ts });
+  } else {
+    const last = state.history[0];
+    if (last && last.source === source && last.op === opId) return;
+    state.history.unshift({ source, result, op: opId, ts });
+  }
+  if (state.history.length > HISTORY_LIMIT) state.history.length = HISTORY_LIMIT;
+  saveHistory();
+  renderHistory();
+}
+
+function renderHistory() {
+  els.historyCount.textContent = `(${state.history.length})`;
+  els.historyList.innerHTML = '';
+  els.historyEmpty.hidden = state.history.length > 0;
+  els.historyPrivacyNote.hidden = !state.privacy;
+  for (const entry of state.history) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'history-card';
+    card.setAttribute('aria-label', t('history.restore'));
+
+    const top = document.createElement('span');
+    top.className = 'history-top';
+    const name = document.createElement('span');
+    name.className = 'history-op';
+    name.textContent = entry.op ? t(`op.${entry.op}`) : t('history.typed');
+    const time = document.createElement('span');
+    time.className = 'history-time';
+    time.textContent = new Date(entry.ts).toLocaleTimeString(state.lang);
+    top.append(name, time);
+    card.appendChild(top);
+
+    if (state.privacy) {
+      const note = document.createElement('span');
+      note.className = 'history-preview is-muted';
+      note.textContent = t('history.privacy');
+      card.appendChild(note);
+    } else {
+      const sourceLine = document.createElement('span');
+      sourceLine.className = 'history-preview';
+      sourceLine.textContent = entry.source || '—';
+      card.appendChild(sourceLine);
+      if (entry.result && entry.result !== entry.source) {
+        const resultLine = document.createElement('span');
+        resultLine.className = 'history-preview history-preview-result';
+        resultLine.textContent = entry.result;
+        card.appendChild(resultLine);
+      }
+    }
+
+    card.addEventListener('click', () => restoreHistory(entry));
+    els.historyList.appendChild(card);
+  }
+}
+
+function restoreHistory(entry) {
+  if (state.privacy || !entry.source) return;
+  flushTyping();
+  pushUndo(els.source.value);
+  els.source.value = entry.source;
+  state.previousValue = entry.source;
+  state.activeOpId = entry.op ?? null;
+  updateActiveOpUI();
+  updatePreview();
+  showToast(t('msg.restored'));
+}
+
+/* ------------------------------------------------------------ undo/redo */
+
+function pushUndo(value) {
+  state.undoStack.push(value);
+  if (state.undoStack.length > UNDO_LIMIT) state.undoStack.shift();
+  state.redoStack = [];
+}
+
+function commitTyping() {
+  if (state.typingTimer) {
+    clearTimeout(state.typingTimer);
+    state.typingTimer = null;
+  }
+  if (state.pendingSnapshot !== null) {
+    pushUndo(state.pendingSnapshot);
+    state.pendingSnapshot = null;
+  }
+}
+
+function flushTyping() {
+  commitTyping();
+}
+
+function undo() {
+  if (!state.undoStack.length) return;
+  flushTyping();
+  state.redoStack.push(els.source.value);
+  const value = state.undoStack.pop();
+  els.source.value = value;
+  state.previousValue = value;
+  updatePreview();
+}
+
+function redo() {
+  if (!state.redoStack.length) return;
+  flushTyping();
+  state.undoStack.push(els.source.value);
+  const value = state.redoStack.pop();
+  els.source.value = value;
+  state.previousValue = value;
+  updatePreview();
 }
 
 /* ------------------------------------------------------------- actions */
 
-async function copyOutput() {
-  const value = outputTextarea().value;
+function applyResult() {
+  const source = els.source.value;
+  const result = state.resultText;
+  const opId = state.activeOpId;
+  if (!opId || result === source) {
+    showToast(t('msg.noop'));
+    return;
+  }
+  flushTyping();
+  pushUndo(source);
+  recordHistory(source, result, opId);
+  els.source.value = result;
+  state.previousValue = result;
+  state.activeOpId = null;
+  updateActiveOpUI();
+  updatePreview();
+  showToast(t('msg.applied'));
+}
+
+function clearAll() {
+  flushTyping();
+  if (!els.source.value) return;
+  pushUndo(els.source.value);
+  els.source.value = '';
+  state.previousValue = '';
+  state.activeOpId = null;
+  updateActiveOpUI();
+  updatePreview();
+  showToast(t('msg.cleared'));
+}
+
+async function copyResult() {
+  const value = state.resultText;
   let ok = false;
   try {
     await navigator.clipboard.writeText(value);
     ok = true;
   } catch {
-    const el = outputTextarea();
-    el.focus();
-    el.select();
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(els.resultView);
+    selection.removeAllRanges();
+    selection.addRange(range);
     try {
       ok = document.execCommand('copy');
     } catch {
       ok = false;
     }
-    el.setSelectionRange(0, 0);
+    selection.removeAllRanges();
   }
   showToast(ok ? t('msg.copied') : t('msg.copiedFail'));
 }
 
-async function pasteIntoActive() {
-  const el = activeTextarea();
-  let text = null;
-  try {
-    text = await navigator.clipboard.readText();
-  } catch {
-    text = null;
-  }
-  if (text === null) {
-    showToast(t('msg.pasteFail'));
-    return;
-  }
-  if (!text) return;
-  flushTyping();
-  const start = el.selectionStart ?? el.value.length;
-  const end = el.selectionEnd ?? el.value.length;
-  const next = el.value.slice(0, start) + text + el.value.slice(end);
-  pushHistory(el.value);
-  el.value = next;
-  state.previousValue = next;
-  const caret = start + text.length;
-  el.setSelectionRange(caret, caret);
-  if (state.mode === 'split') els.result.value = '';
-  updateStats();
-  showToast(t('msg.pasted'));
-}
-
-function clearActive() {
-  flushTyping();
-  const el = activeTextarea();
-  if (!el.value) return;
-  pushHistory(el.value);
-  el.value = '';
-  state.previousValue = '';
-  if (state.mode === 'split') els.result.value = '';
-  updateStats();
-  showToast(t('msg.cleared'));
-}
-
-function downloadOutput() {
-  const value = outputTextarea().value;
-  const blob = new Blob([value], { type: 'text/plain;charset=utf-8' });
+function downloadResult() {
+  const blob = new Blob([state.resultText], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -692,24 +795,22 @@ function loadFile(file) {
   if (!file) return;
   file.text().then((text) => {
     flushTyping();
-    const el = activeTextarea();
-    pushHistory(el.value);
-    el.value = text;
+    pushUndo(els.source.value);
+    els.source.value = text;
     state.previousValue = text;
-    if (state.mode === 'split') els.result.value = '';
-    updateStats();
+    updatePreview();
     showToast(t('msg.loaded'));
   }).catch(() => showToast(t('msg.error')));
 }
 
-function swapResult() {
-  if (state.mode !== 'split') return;
-  flushTyping();
-  const next = els.result.value;
-  pushHistory(els.source.value);
-  els.source.value = next;
-  state.previousValue = next;
-  updateStats();
+function scheduleHistorySnapshot() {
+  if (state.privacy) return;
+  clearTimeout(state.historyTimer);
+  state.historyTimer = setTimeout(() => {
+    const source = els.source.value;
+    if (!source) return;
+    recordHistory(source, state.resultText, state.activeOpId);
+  }, TYPING_HISTORY_DEBOUNCE);
 }
 
 /* ------------------------------------------------------------ hash cfg */
@@ -746,9 +847,10 @@ function updateHash() {
     lang: state.lang,
     theme: state.theme,
     privacy: state.privacy,
-    mode: state.mode,
+    highlightDiff: state.highlightDiff,
     fontSize: state.fontSize,
     lineHeight: state.lineHeight,
+    activeOpId: state.activeOpId,
     params: state.params,
   };
   window.history.replaceState(null, '', `#cfg=${encodeBase64Url(JSON.stringify(config))}`);
@@ -806,7 +908,7 @@ function onKeydown(event) {
   const combo = parts.join('+');
 
   const target = event.target;
-  const inSmallInput = target && target.tagName === 'INPUT' && !['checkbox', 'range', 'file'].includes(target.type);
+  const inSmallInput = target && target.tagName === 'INPUT' && !['checkbox', 'range', 'file', 'search'].includes(target.type);
   const inSelect = target && target.tagName === 'SELECT';
   if ((inSmallInput || inSelect) && (combo === 'Ctrl+Z' || combo === 'Ctrl+Shift+Z' || combo === 'Ctrl+Y')) {
     return;
@@ -822,26 +924,27 @@ function onKeydown(event) {
     redo();
     return;
   }
-  const op = HOTKEYS.get(combo);
-  if (op) {
+  if (combo === 'Ctrl+Enter') {
+    event.preventDefault();
+    applyResult();
+    return;
+  }
+  const opId = HOTKEYS.get(combo);
+  if (opId) {
     event.preventDefault();
     syncParamsFromDom();
-    applyOp(op);
+    toggleActiveOp(opId);
   }
 }
 
 function bindEvents() {
-  els.modeEdit.addEventListener('click', () => setMode('edit'));
-  els.modeSplit.addEventListener('click', () => setMode('split'));
+  els.applyBtn.addEventListener('click', applyResult);
+  els.copyResultBtn.addEventListener('click', copyResult);
+  els.clearBtn.addEventListener('click', clearAll);
   els.undoBtn.addEventListener('click', undo);
   els.redoBtn.addEventListener('click', redo);
-  els.copyBtn.addEventListener('click', copyOutput);
-  els.pasteBtn.addEventListener('click', pasteIntoActive);
-  els.clearBtn.addEventListener('click', clearActive);
-  els.downloadBtn.addEventListener('click', downloadOutput);
+  els.downloadBtn.addEventListener('click', downloadResult);
   els.uploadBtn.addEventListener('click', () => els.fileInput.click());
-  els.swapBtn.addEventListener('click', swapResult);
-  els.copyResultBtn.addEventListener('click', copyOutput);
 
   els.fileInput.addEventListener('change', () => {
     loadFile(els.fileInput.files[0]);
@@ -864,6 +967,10 @@ function bindEvents() {
 
   els.privacyToggle.addEventListener('change', () => {
     state.privacy = els.privacyToggle.checked;
+    if (state.privacy) {
+      state.history = state.history.map((entry) => ({ op: entry.op, ts: entry.ts }));
+      saveHistory();
+    }
     renderHistory();
     saveSettingsSoon();
     updateHashSoon();
@@ -885,40 +992,54 @@ function bindEvents() {
     updateHashSoon();
   });
 
+  els.highlightDiff.addEventListener('change', () => {
+    state.highlightDiff = els.highlightDiff.checked;
+    updatePreview();
+    saveSettingsSoon();
+    updateHashSoon();
+  });
+
+  els.opsSearch.addEventListener('input', () => {
+    state.search = els.opsSearch.value;
+    filterOps();
+  });
+
   els.historyClear.addEventListener('click', () => {
     state.history = [];
     saveHistory();
     renderHistory();
   });
 
-  for (const el of [els.editor, els.source]) {
-    el.addEventListener('input', () => {
-      updateStats();
-      if (state.pendingSnapshot === null) {
-        state.pendingSnapshot = state.previousValue;
-        state.typingTimer = setTimeout(commitTyping, TYPING_DEBOUNCE);
-      }
-      state.previousValue = el.value;
-    });
-  }
+  els.source.addEventListener('input', () => {
+    if (state.previewTimer) clearTimeout(state.previewTimer);
+    state.previewTimer = setTimeout(updatePreview, PREVIEW_DEBOUNCE);
+    if (state.pendingSnapshot === null) {
+      state.pendingSnapshot = state.previousValue;
+      state.typingTimer = setTimeout(commitTyping, 800);
+    }
+    state.previousValue = els.source.value;
+    updateStats();
+    scheduleHistorySnapshot();
+  });
 
   document.addEventListener('selectionchange', () => {
-    const active = document.activeElement;
-    if (active === els.editor || active === els.source) updateStats();
+    if (document.activeElement === els.source) updateStats();
   });
 
   document.addEventListener('keydown', onKeydown);
 
-  els.toolbar.addEventListener('input', (event) => {
+  els.opsGroups.addEventListener('input', (event) => {
     if (event.target.matches('[data-param]')) {
       syncParamsFromDom();
+      updatePreview();
       saveSettingsSoon();
       updateHashSoon();
     }
   });
-  els.toolbar.addEventListener('change', (event) => {
+  els.opsGroups.addEventListener('change', (event) => {
     if (event.target.matches('[data-param]')) {
       syncParamsFromDom();
+      updatePreview();
       saveSettingsSoon();
       updateHashSoon();
     }
@@ -949,7 +1070,7 @@ function bindEvents() {
       applySettingsToDom();
       applyI18n();
       applyTheme();
-      updateStats();
+      updatePreview();
     }
   });
 }
@@ -958,19 +1079,14 @@ function applySettingsToDom() {
   els.langSelect.value = state.lang;
   els.themeSelect.value = state.theme;
   els.privacyToggle.checked = state.privacy;
+  els.highlightDiff.checked = state.highlightDiff;
   els.fontSize.value = String(state.fontSize);
   els.fontSizeOut.textContent = String(state.fontSize);
   els.lineHeight.value = String(state.lineHeight);
   els.lineHeightOut.textContent = String(state.lineHeight);
   document.documentElement.style.setProperty('--fs', `${state.fontSize}px`);
   document.documentElement.style.setProperty('--lh', String(state.lineHeight));
-  els.editPane.hidden = state.mode !== 'edit';
-  els.splitPane.hidden = state.mode !== 'split';
-  els.swapBtn.hidden = state.mode !== 'split';
-  els.copyResultBtn.hidden = state.mode !== 'split';
-  els.modeEdit.classList.toggle('is-active', state.mode === 'edit');
-  els.modeSplit.classList.toggle('is-active', state.mode === 'split');
-  state.previousValue = activeTextarea().value;
+  state.previousValue = els.source.value;
 }
 
 function init() {
@@ -983,10 +1099,11 @@ function init() {
   applySettingsToDom();
   applyTheme();
   applyI18n();
-  updateStats();
+  updateActiveOpUI();
+  updatePreview();
   renderHistory();
   updateHash();
-  activeTextarea().focus();
+  els.source.focus();
 }
 
 init();

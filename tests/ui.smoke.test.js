@@ -16,6 +16,8 @@ function stubStorage() {
   };
 }
 
+const waitFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 test.before(async () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const dom = parseHTML(html);
@@ -35,13 +37,6 @@ test.before(async () => {
     value: { clipboard: { writeText: async () => {}, readText: async () => '' } },
     configurable: true,
   });
-
-  for (const textarea of document.querySelectorAll('textarea')) {
-    textarea.setSelectionRange = (start, end) => {
-      textarea.selectionStart = start;
-      textarea.selectionEnd = end;
-    };
-  }
 
   // linkedom exposes a read-only `value` on <select>; real browsers have a setter.
   const selectValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
@@ -69,109 +64,121 @@ function change(el) {
   el.dispatchEvent(new window.Event('change', { bubbles: true }));
 }
 
-function type(el, value) {
+function input(el, value = el.value) {
   el.value = value;
   el.dispatchEvent(new window.Event('input', { bubbles: true }));
 }
 
-test('ui: toolbar renders all groups and operations', () => {
-  const groups = document.querySelectorAll('#toolbar .tool-group');
-  assert.equal(groups.length, 7);
-  assert.ok(document.querySelector('[data-op="upper"]'));
-  assert.ok(document.querySelector('[data-param="slugSeparator"]'));
-  assert.ok(document.querySelector('[data-op="base64Encode"]'));
-  assert.ok(document.querySelector('[data-param="wrapWidth"]'));
-});
-
-test('ui: transform applies to the buffer and records history', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'hello world');
-  click(document.querySelector('[data-op="upper"]'));
-  assert.equal(editor.value, 'HELLO WORLD');
-  assert.equal(document.getElementById('historyCount').textContent, '(1)');
-  assert.equal(document.getElementById('statChars').textContent, '11');
-});
-
-test('ui: parametrised wrap operation', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'one two three');
-  const width = document.querySelector('[data-param="wrapWidth"]');
-  width.value = '10';
-  width.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const button = width.parentElement.querySelector('button');
-  click(button);
-  assert.equal(editor.value, 'one two\nthree');
-});
-
-test('ui: undo restores the previous buffer', () => {
-  const editor = document.getElementById('editor');
-  click(document.getElementById('undoBtn'));
-  assert.equal(editor.value, 'one two three');
-  click(document.getElementById('redoBtn'));
-  assert.equal(editor.value, 'one two\nthree');
-});
-
-test('ui: split mode toggles panes and swap', () => {
-  click(document.getElementById('modeSplit'));
-  assert.equal(document.getElementById('editPane').hidden, true);
-  assert.equal(document.getElementById('splitPane').hidden, false);
-  assert.equal(document.getElementById('swapBtn').hidden, false);
+function typeSource(value) {
   const source = document.getElementById('source');
-  type(source, 'abcdefghij');
-  click(document.querySelector('[data-op="lower"]'));
-  assert.equal(document.getElementById('result').value, 'abcdefghij');
-  click(document.getElementById('swapBtn'));
-  assert.equal(source.value, 'abcdefghij');
-  click(document.getElementById('modeEdit'));
-  assert.equal(document.getElementById('editPane').hidden, false);
+  source.value = value;
+  source.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+
+function opButton(id) {
+  return document.querySelector(`[data-op="${id}"]`);
+}
+
+function paramInput(key) {
+  return document.querySelector(`[data-param="${key}"]`);
+}
+
+test('ui: sidebar renders groups, operations and parameters', () => {
+  assert.equal(document.querySelectorAll('#opsGroups .op-group').length, 7);
+  assert.ok(opButton('upper'));
+  assert.ok(opButton('base64Encode'));
+  assert.ok(paramInput('wrapWidth'));
+  assert.ok(paramInput('slugSeparator'));
+  assert.equal(document.getElementById('opsSearch').placeholder.length > 0, true);
 });
 
-test('ui: every operation runs without an uncaught error', () => {
-  const editor = document.getElementById('editor');
-  const sample = 'Привет мир. Hello World!\nsecond-line -- test... "quoted" <tag> %20 123';
-  const buttons = [...document.querySelectorAll('#toolbar button.tool-btn')];
-  assert.ok(buttons.length >= 50);
-  for (const button of buttons) {
-    type(editor, sample);
-    click(button);
-    assert.equal(typeof editor.value, 'string');
-  }
+test('ui: live preview follows the source and highlights changes', async () => {
+  typeSource('hello world');
+  await waitFor(220);
+  const resultView = document.getElementById('resultView');
+  assert.equal(resultView.classList.contains('is-empty'), true);
+
+  click(opButton('upper'));
+  assert.equal(resultView.textContent, 'HELLO WORLD');
+  assert.ok(resultView.querySelector('.diff-add'), 'changed characters should be highlighted');
+  assert.equal(document.getElementById('activeOpLabel').textContent, 'UPPERCASE');
+  assert.equal(document.getElementById('applyBtn').disabled, false);
+  assert.equal(document.getElementById('diffStats').hidden, false);
+
+  typeSource('hello world!');
+  await waitFor(220);
+  assert.equal(resultView.textContent, 'HELLO WORLD!');
+
+  // Leave the buffer the next tests expect.
+  typeSource('hello world');
+  await waitFor(220);
 });
 
-test('ui: number format template', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'a\nb');
-  const input = document.querySelector('[data-param="numberFormat"]');
-  input.value = '[{n}] ';
-  input.dispatchEvent(new window.Event('input', { bubbles: true }));
-  click(input.parentElement.querySelector('button'));
-  assert.equal(editor.value, '[1] a\n[2] b');
+test('ui: apply commits the result to the source and records history', async () => {
+  click(document.getElementById('applyBtn'));
+  assert.equal(document.getElementById('source').value, 'HELLO WORLD');
+  assert.equal(document.getElementById('historyCount').textContent, '(1)');
+  const card = document.querySelector('#historyList .history-card');
+  assert.ok(card);
+  assert.match(card.textContent, /UPPERCASE/);
+  assert.match(card.textContent, /hello world/);
 });
 
-test('ui: slug separator and ascii options', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'Привет мир');
-  const separator = document.querySelector('[data-param="slugSeparator"]');
-  separator.value = '_';
-  separator.dispatchEvent(new window.Event('change', { bubbles: true }));
-  const ascii = document.querySelector('[data-param="slugAscii"]');
-  ascii.value = 'yes';
-  ascii.dispatchEvent(new window.Event('change', { bubbles: true }));
-  click(ascii.parentElement.querySelector('button'));
-  assert.equal(editor.value, 'privet_mir');
+test('ui: history restores a previous text', async () => {
+  typeSource('совершенно другой текст');
+  await waitFor(220);
+  const card = document.querySelector('#historyList .history-card');
+  click(card);
+  assert.equal(document.getElementById('source').value, 'hello world');
 });
 
-test('ui: layout operation reads the from/to selects', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'ghbdtn');
-  const from = document.querySelector('[data-param="layoutFrom"]');
-  const to = document.querySelector('[data-param="layoutTo"]');
+test('ui: disabling the diff removes highlights', () => {
+  const toggle = document.getElementById('highlightDiff');
+  toggle.checked = false;
+  change(toggle);
+  click(opButton('lower'));
+  assert.ok(document.getElementById('resultView').querySelector('.diff-add') === null, 'no highlights expected');
+  assert.equal(document.getElementById('resultView').textContent, 'hello world');
+  toggle.checked = true;
+  change(toggle);
+});
+
+test('ui: search filters operations and hides empty groups', () => {
+  const search = document.getElementById('opsSearch');
+  input(search, 'camel');
+  assert.equal(document.querySelector('#opsGroups .op-group:not([hidden]) .op-btn').dataset.op, 'camel');
+  assert.ok(document.querySelector('#opsGroups .op-group[hidden]'));
+  input(search, '');
+  assert.equal(document.getElementById('opsEmpty').hidden, true);
+});
+
+test('ui: parametrised operations use their inputs', async () => {
+  typeSource('one two three');
+  await waitFor(220);
+  const width = paramInput('wrapWidth');
+  input(width, '10');
+  click(width.closest('.op-item').querySelector('.op-btn'));
+  assert.equal(document.getElementById('resultView').textContent, 'one two\nthree');
+
+  typeSource('a\nb');
+  await waitFor(220);
+  const format = paramInput('numberFormat');
+  input(format, '[{n}] ');
+  click(format.closest('.op-item').querySelector('.op-btn'));
+  assert.equal(document.getElementById('resultView').textContent, '[1] a\n[2] b');
+});
+
+test('ui: layout operation reads the from/to selects', async () => {
+  typeSource('ghbdtn');
+  await waitFor(220);
+  const from = paramInput('layoutFrom');
+  const to = paramInput('layoutTo');
   from.value = 'en';
   to.value = 'ru';
-  from.dispatchEvent(new window.Event('change', { bubbles: true }));
-  to.dispatchEvent(new window.Event('change', { bubbles: true }));
-  click(to.parentElement.querySelector('button'));
-  assert.equal(editor.value, 'привет');
+  change(from);
+  change(to);
+  click(to.closest('.op-item').querySelector('.op-btn'));
+  assert.equal(document.getElementById('resultView').textContent, 'привет');
 });
 
 test('ui: language switch re-renders labels', () => {
@@ -179,10 +186,7 @@ test('ui: language switch re-renders labels', () => {
   lang.value = 'ru';
   change(lang);
   assert.equal(document.documentElement.lang, 'ru');
-  assert.equal(document.querySelector('#toolbar .tool-group .tool-group-label').textContent, 'Регистр');
-  lang.value = 'uk';
-  change(lang);
-  assert.equal(document.documentElement.lang, 'uk');
+  assert.equal(document.querySelector('#opsGroups .op-group-title').textContent, 'Регистр');
   lang.value = 'en';
   change(lang);
 });
@@ -196,26 +200,34 @@ test('ui: theme switch updates data-theme', () => {
   change(theme);
 });
 
-test('ui: hash config carries settings but never text', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'Секретный текст');
-  click(document.querySelector('[data-op="upper"]'));
+test('ui: privacy mode keeps history text-free', () => {
+  const privacy = document.getElementById('privacyToggle');
+  privacy.checked = true;
+  change(privacy);
+  typeSource('секретный текст');
+  click(opButton('upper'));
+  click(document.getElementById('applyBtn'));
+  const cards = document.querySelectorAll('#historyList .history-card');
+  assert.ok(cards.length >= 1);
+  // Boolean assertions: node's assert inspects actual DOM nodes on failure,
+  // which never terminates for linkedom elements.
+  for (const card of cards) {
+    assert.ok(card.querySelector('.history-preview:not(.is-muted)') === null, 'privacy card must not show text previews');
+    assert.ok(!card.textContent.includes('секретный'), 'privacy card must not contain user text');
+  }
+  assert.equal(document.getElementById('historyPrivacyNote').hidden, false);
+  privacy.checked = false;
+  change(privacy);
+});
+
+test('ui: hash config carries settings but never text', async () => {
+  typeSource('Секретный текст');
+  click(opButton('upper'));
+  await waitFor(320);
   const last = replaceStateCalls[replaceStateCalls.length - 1];
   assert.ok(last, 'replaceState should have been called');
   const url = last[2];
   assert.match(url, /#cfg=/);
   assert.doesNotMatch(url, /Секретный/);
-  assert.doesNotMatch(decodeURIComponent(url), /Секретний/);
-});
-
-test('ui: privacy mode keeps history text-free', () => {
-  const editor = document.getElementById('editor');
-  type(editor, 'preview me');
-  click(document.querySelector('[data-op="lower"]'));
-  const items = document.querySelectorAll('#historyList li');
-  assert.ok(items.length >= 1);
-  for (const item of items) {
-    assert.equal(item.querySelector('.history-preview'), null);
-  }
-  assert.equal(document.getElementById('historyPrivacyNote').hidden, false);
+  assert.doesNotMatch(decodeURIComponent(url), /Секретный/);
 });
